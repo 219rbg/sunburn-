@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Dead City: Sunburn</title>
+<script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+</head>
+<body>
+<script>
+AFRAME.registerComponent('game', {
+  init() {
+    const q = s => document.querySelector(s);
+    this.rig = q('#rig'); this.head = q('#head'); this.gun = q('#gun'); this.hud = q('#hud');
+    this.stick = {x:0, y:0};
+    q('#left').addEventListener('thumbstickmoved', e => this.stick = {x:e.detail.x, y:e.detail.y});
+    q('#right').addEventListener('triggerdown', () => this.shoot());
+    q('#right').addEventListener('abuttondown', () => this.reload());
+    window.addEventListener('click', () => { if (!this.el.is('vr-mode')) this.shoot(); });
+    window.addEventListener('keydown', e => { if (e.key === 'r') this.reload(); });
+
+    // abandoned cars
+    for (let i = 0; i < 24; i++) {
+      const x = (i % 2 ? 1 : -1) * (3 + Math.random()*4), z = -i*3.5;
+      const car = this.box(this.el, [2,0.8,4], [x,0.6,z], ['#8a4b2a','#7d7468','#5a6b72'][i%3]);
+      this.box(car, [1.8,0.6,2], [0,0.7,0], '#3b3430');
+    }
+    this.reset();
+  },
+
+  box(parent, size, pos, color) {
+    const b = document.createElement('a-box');
+    b.setAttribute('width', size[0]); b.setAttribute('height', size[1]); b.setAttribute('depth', size[2]);
+    b.setAttribute('position', pos.join(' '));
+    b.setAttribute('color', color);
+    parent.appendChild(b);
+    return b;
+  },
+
+  reset() {
+    (this.zombies || []).forEach(z => z.el.remove());
+    (this.bits || []).forEach(b => b.el.remove());
+    this.zombies = []; this.bits = [];
+    this.hp = 100; this.mag = 8; this.ammo = 40; this.timer = 0;
+    this.over = ''; this.reloading = false;
+    this.rig.object3D.position.set(0,0,0);
+  },
+
+  spawn() {
+    const root = document.createElement('a-entity');
+    const me = this.rig.object3D.position;
+    root.object3D.position.set((Math.random()-0.5)*8, 0, me.z - 14 - Math.random()*8);
+    this.el.appendChild(root);
+    const part = (name, size, pos, color) => {
+      const p = this.box(root, size, pos, color); p.part = name; return p;
+    };
+    const z = {el:root, hp:3, legs:2, arms:2, speed:0.8 + Math.random()*1.6};
+    part('torso', [0.5,0.7,0.3], [0,1.15,0], '#4d5a3a');
+    part('head', [0.3,0.3,0.3], [0,1.68,0], '#8fa37a');
+    part('arm', [0.13,0.13,0.7], [-0.33,1.35,0.3], '#8fa37a');
+    part('arm', [0.13,0.13,0.7], [0.33,1.35,0.3], '#8fa37a');
+    part('leg', [0.18,0.8,0.2], [-0.15,0.4,0], '#2f3540');
+    part('leg', [0.18,0.8,0.2], [0.15,0.4,0], '#2f3540');
+    this.zombies.push(z);
+  },
+
+  chunk(pos, size, color) {
+    const el = this.box(this.el, [size,size,size], [pos.x,pos.y,pos.z], color);
+    this.bits.push({el, life:4, v:new THREE.Vector3((Math.random()-0.5)*4, Math.random()*4, (Math.random()-0.5)*4)});
+  },
+
+  shoot() {
+    if (this.over) return this.reset();
+    if (this.reloading) return;
+    if (this.mag <= 0) return this.reload();
+    this.mag--;
+    const flat = !this.el.is('vr-mode');
+    const src = (flat ? this.head : this.gun).object3D;
+    const from = src.getWorldPosition(new THREE.Vector3());
+    const dir = new THREE.Vector3(0,0,-1).applyQuaternion(src.getWorldQuaternion(new THREE.Quaternion()));
+    const ray = new THREE.Raycaster(from, dir);
+    const hit = ray.intersectObjects(this.zombies.map(z => z.el.object3D), true)[0];
+    const hands = document.querySelector('#right').components['tracked-controls'];
+    const pad = hands && hands.controller && hands.controller.gamepad;
+    if (pad && pad.hapticActuators && pad.hapticActuators[0]) pad.hapticActuators[0].pulse(1, 80);
+    if (!hit) return;
+
+    const el = hit.object.el, z = this.zombies.find(z => z.el === el.parentNode);
+    const at = el.object3D.getWorldPosition(new THREE.Vector3());
+    for (let i = 0; i < 6; i++) this.chunk(hit.point, 0.05, '#7a0d0d');
+    if (el.part === 'head') {
+      for (let i = 0; i < 18; i++) this.chunk(at, 0.08, i%3 ? '#7a0d0d' : '#d9d2b8');
+      this.kill(z);
+    } else if (el.part === 'torso') {
+      if (--z.hp <= 0) this.kill(z);
+    } else {
+      this.chunk(at, 0.2, '#8fa37a');
+      if (el.part === 'leg') { z.legs--; z.speed *= 0.4; z.el.object3D.position.y -= 0.35; }
+      else z.arms--;
+      el.remove();
+      el.object3D.removeFromParent();
+    }
+  },
+
+  kill(z) {
+    z.el.remove();
+    this.zombies.splice(this.zombies.indexOf(z), 1);
+  },
+
+  reload() {
+    if (this.reloading || this.mag === 8 || !this.ammo) return;
+    this.reloading = true;
+    setTimeout(() => {
+      const n = Math.min(8 - this.mag, this.ammo);
+      this.mag += n; this.ammo -= n; this.reloading = false;
+    }, 1500);
+  },
+
+  tick(t, ms) {
+    if (!this.zombies) return;
+    const dt = Math.min(ms/1000, 0.05);
+    const me = this.rig.object3D.position;
+    const eye = this.head.object3D.getWorldPosition(new THREE.Vector3());
+
+    this.bits = this.bits.filter(b => {
+      const p = b.el.object3D.position;
+      b.v.y -= 9.8*dt; p.addScaledVector(b.v, dt);
+      if (p.y < 0.04) { p.y = 0.04; b.v.set(0,0,0); }
+      b.life -= dt;
+      if (b.life <= 0) b.el.remove();
+      return b.life > 0;
+    });
+
+    if (!this.over) {
+      const f = new THREE.Vector3();
+      this.head.object3D.getWorldDirection(f); f.negate(); f.y = 0; f.normalize();
+      me.addScaledVector(f, -this.stick.y*2.5*dt);
+      me.x += -f.z*this.stick.x*2.5*dt; me.z += f.x*this.stick.x*2.5*dt;
+      me.x = Math.max(-8, Math.min(8, me.x));
+
+      this.timer -= dt;
+      if (this.timer <= 0 && this.zombies.length < 7) { this.spawn(); this.timer = 3; }
+
+      for (const z of this.zombies) {
+        const p = z.el.object3D.position;
+        const dx = eye.x - p.x, dz = eye.z - p.z, d = Math.hypot(dx, dz);
+        z.el.object3D.rotation.y = Math.atan2(dx, dz);
+        if (d > 0.8) { p.x += dx/d*z.speed*dt; p.z += dz/d*z.speed*dt; }
+        else this.hp -= (z.arms ? 15 : 5)*dt;
+      }
+      if (this.hp <= 0) this.over = 'YOU ARE INFECTED\nPull trigger to retry';
+      if (me.z < -75) this.over = 'YOU ESCAPED\nPull trigger to replay';
+    }
+
+    this.hud.setAttribute('value', this.over ||
+      `HP ${Math.ceil(this.hp)}   AMMO ${this.mag}/${this.ammo}${this.reloading ? '\nRELOADING' : ''}`);
+  }
+});
+</script>
+
+<a-scene game>
+  <a-sky color="#e8b878"></a-sky>
+  <a-entity light="type: ambient; intensity: 0.6; color: #ffe0b0"></a-entity>
+  <a-entity light="type: directional; intensity: 0.9" position="3 8 2"></a-entity>
+  <a-plane rotation="-90 0 0" width="200" height="300" color="#c2a06a"></a-plane>
+  <a-plane rotation="-90 0 0" position="0 0.01 -40" width="16" height="100" color="#4a4642"></a-plane>
+  <a-cylinder position="0 10 -80" radius="0.5" height="20" color="#3cff6a" material="shader: flat"></a-cylinder>
+
+  <a-entity id="rig">
+    <a-camera id="head" position="0 1.6 0" wasd-controls="acceleration: 20">
+      <a-text id="hud" position="0 -0.3 -1" align="center" width="1.2" color="#fff"></a-text>
+    </a-camera>
+    <a-entity id="left" meta-touch-controls="hand: left"></a-entity>
+    <a-entity id="right" meta-touch-controls="hand: right; model: false">
+      <a-entity id="gun" rotation="-40 0 0">
+        <a-box position="0 0 -0.08" width="0.04" height="0.05" depth="0.22" color="#222"></a-box>
+        <a-box position="0 -0.06 0" width="0.035" height="0.1" depth="0.05" color="#222"></a-box>
+        <a-box position="0 0 -2.2" width="0.004" height="0.004" depth="4" color="#f33"></a-box>
+      </a-entity>
+    </a-entity>
+  </a-entity>
+</a-scene>
+</body>
+</html>
